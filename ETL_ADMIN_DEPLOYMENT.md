@@ -1,5 +1,11 @@
 # Guía de Deployment - ETL Admin (Analytics + API)
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** este documento prioriza **PostgreSQL y Redis
+> nativos** instalados con Miniforge (conda-forge), que no requieren privilegios de
+> administrador. Seguir primero
+> [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md). Las secciones de Docker Compose,
+> Systemd de sistema y Nginx quedan marcadas como alternativa solo si ya están disponibles.
+
 ## ¿Qué es ETL_Admin?
 
 Es el **backend de analíticas del Panel de Administración** que:
@@ -28,10 +34,9 @@ Es el **backend de analíticas del Panel de Administración** que:
 
 ## Requisitos Previos
 
-- **Python 3.11+** (con pip)
-- **PostgreSQL 16+** (o Docker)
-- **Redis 7+** (o Docker)
-- **Docker y Docker Compose** (recomendado)
+- **Python 3.11+** (con pip) — normalmente ya viene instalado en Ubuntu, sin sudo
+- **PostgreSQL 16+** — nativo vía **Miniforge/conda-forge** (sin sudo) o Docker si ya está disponible
+- **Redis 7+** — nativo vía **Miniforge/conda-forge** (sin sudo) o Docker si ya está disponible
 - Archivo `firebase-service-account.json` (credenciales Firebase)
 - Acceso a Firestore con datos de usuarios, tareas, desafíos y grupos
 
@@ -84,16 +89,39 @@ pip install -r requirements.txt
 ```
 
 ### 1.2 Configurar PostgreSQL
+
+**Ubuntu sin sudo** (PostgreSQL nativo vía Miniforge — ver
+[UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md), sección 4.3):
 ```bash
-# Crear base de datos
-createdb -U postgres anti_procrastinacion
+conda activate infra
+pg_ctl -D ~/data/pgdata status || pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5432" start
+
+# Crear base de datos (el rol analytics_user ya se creó en el setup de entorno)
+createdb -h localhost -p 5432 -U analytics_user anti_procrastinacion
 
 # Cargar esquema
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion -f ../tablaGeneralAdmin.sql
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion -f ../cache.sql
+```
+
+**Con privilegios de administrador** (PostgreSQL instalado por el sistema):
+```bash
+createdb -U postgres anti_procrastinacion
 psql -U postgres -d anti_procrastinacion -f ../tablaGeneralAdmin.sql
 psql -U postgres -d anti_procrastinacion -f ../cache.sql
 ```
 
 ### 1.3 Configurar Redis
+
+**Ubuntu sin sudo** (Redis nativo vía Miniforge):
+```bash
+conda activate infra
+mkdir -p ~/data/redis
+redis-server --port 6379 --dir ~/data/redis --daemonize yes --pidfile ~/data/redis/redis.pid
+redis-cli -p 6379 ping   # PONG
+```
+
+**Con privilegios normales:**
 ```bash
 # Linux/macOS
 redis-server
@@ -129,7 +157,10 @@ FIREBASE_CREDENTIALS_PATH=./firebase-service-account.json
 
 ---
 
-## 2. Instalación con Docker Compose (Recomendado)
+## 2. Instalación con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
+
+> Si no tenés Docker disponible sin sudo, usá la sección **1. Instalación Local (Sin
+> Docker)** de arriba — PostgreSQL y Redis nativos vía Miniforge cumplen la misma función.
 
 ### 2.1 Configurar archivo `.env`
 ```bash
@@ -351,11 +382,41 @@ chmod +x Analitycs/service/run_etl.sh
 
 ### 7.2 Programar con cron
 ```bash
-# Editar crontab
+# Editar crontab (no requiere sudo, es tu propio crontab de usuario)
 crontab -e
 
 # Agregar línea: ejecutar cada 12 horas (a las 0:00 y 12:00)
 0 */12 * * * /ruta/a/ETL_Admin/Analitycs/service/run_etl.sh
+```
+
+Si `cron` no está disponible para tu usuario en esta máquina, usar un timer de
+`systemd --user` como alternativa (no requiere sudo):
+```bash
+cat > ~/.config/systemd/user/etl-admin.timer << 'EOF'
+[Unit]
+Description=Ejecutar ETL Admin cada 12 horas
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=12h
+
+[Install]
+WantedBy=timers.target
+EOF
+
+cat > ~/.config/systemd/user/etl-admin.service << EOF
+[Unit]
+Description=ETL Admin (Firestore -> PostgreSQL)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ETL_Admin/Analitycs/service
+ExecStart=%h/ETL_Admin/Analitycs/service/.venv/bin/python -m app.etl.etl_firestore_to_postgres
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now etl-admin.timer
+loginctl enable-linger "$USER"
 ```
 
 ### 7.3 Verificar logs
@@ -378,6 +439,10 @@ tail -f Analitycs/service/logs/app.log
 
 ### 8.2 Verificar cache Redis
 ```bash
+# Nativo (sin sudo, vía Miniforge)
+redis-cli -p 6379
+
+# O con Docker (alternativa, si está disponible)
 docker exec -it analytics_redis redis-cli
 
 # Ver todas las claves
@@ -395,6 +460,10 @@ docker exec -it analytics_redis redis-cli
 
 ### 8.3 Consultas PostgreSQL
 ```bash
+# Nativo (sin sudo, vía Miniforge)
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion
+
+# O con Docker (alternativa, si está disponible)
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion
 
 # Ver filas
@@ -413,13 +482,13 @@ docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacio
 
 ### 1. Error: "Connection refused" a PostgreSQL
 ```bash
-# Verificar que Docker esté corriendo
+# Nativo (sin sudo)
+pg_ctl -D ~/data/pgdata status
+pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5432" start
+
+# Con Docker (alternativa, si está disponible)
 docker-compose ps
-
-# Si no está, iniciar
 docker-compose up -d
-
-# Verificar logs
 docker-compose logs postgres
 ```
 
@@ -428,7 +497,11 @@ docker-compose logs postgres
 # Verificar credenciales en .env
 cat .env | grep POSTGRES
 
-# Reiniciar con credenciales correctas
+# Nativo: reiniciar con credenciales correctas
+pg_ctl -D ~/data/pgdata restart
+psql -h localhost -p 5432 -U postgres -c "ALTER USER analytics_user WITH PASSWORD 'nueva-clave';"
+
+# Con Docker (alternativa, si está disponible)
 docker-compose down
 docker-compose up -d
 ```
@@ -444,29 +517,41 @@ ls -la Analitycs/service/firebase-service-account.json
 
 ### 4. Error: "No such table: dim_users"
 ```bash
-# El esquema no se cargó. Cargar manualmente:
+# El esquema no se cargó. Cargar manualmente (nativo, sin sudo):
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion \
+  < Analitycs/tablaGeneralAdmin.sql
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion \
+  < Analitycs/cache.sql
+
+# Con Docker (alternativa, si está disponible)
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   < Analitycs/tablaGeneralAdmin.sql
-docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
-  < Analitycs/cache.sql
 ```
 
 ### 5. Puerto 5432 ya en uso
 ```bash
-# Cambiar puerto en .env
+# Nativo: arrancar PostgreSQL en otro puerto
+pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5433" start
+
+# Actualizar .env
 POSTGRES_PORT=5433
 
-# Reiniciar
+# Con Docker (alternativa)
 docker-compose down
 docker-compose up -d
 ```
 
 ### 6. Redis connection refused
 ```bash
-# Verificar Redis
-docker exec -it analytics_redis redis-cli ping
+# Nativo: verificar Redis
+redis-cli -p 6379 ping
 
 # Si falla, reiniciar
+redis-cli -p 6379 shutdown 2>/dev/null
+redis-server --port 6379 --dir ~/data/redis --daemonize yes
+
+# Con Docker (alternativa)
+docker exec -it analytics_redis redis-cli ping
 docker-compose restart redis
 ```
 
@@ -492,7 +577,34 @@ python -m app.etl.etl_firestore_to_postgres --debug
 
 ## 10. Deployment en Producción
 
-### 10.1 Con Docker Compose
+### 10.1 Sin sudo (Ubuntu, systemd de usuario — ruta recomendada en esta máquina)
+```bash
+mkdir -p ~/.config/systemd/user
+
+cat > ~/.config/systemd/user/analytics-api.service << EOF
+[Unit]
+Description=Analytics API Service (ETL Admin)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ETL_Admin/Analitycs/service
+Environment="PATH=%h/ETL_Admin/Analitycs/service/.venv/bin"
+ExecStart=%h/ETL_Admin/Analitycs/service/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now analytics-api
+systemctl --user status analytics-api
+loginctl enable-linger "$USER"   # para que siga corriendo tras cerrar sesión
+```
+
+### 10.2 Con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
 ```bash
 # Configurar variables de producción
 cp .env.example .env
@@ -505,9 +617,8 @@ docker-compose -f docker-compose.yml up -d
 docker-compose logs -f
 ```
 
-### 10.2 Con Systemd (Linux)
+### 10.3 Con Systemd de sistema (requiere sudo — solo si lo tenés disponible)
 ```bash
-# Crear servicio
 sudo tee /etc/systemd/system/analytics-api.service > /dev/null << EOF
 [Unit]
 Description=Analytics API Service
@@ -525,13 +636,23 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-# Habilitar
 sudo systemctl enable analytics-api
 sudo systemctl start analytics-api
 sudo systemctl status analytics-api
 ```
 
-### 10.3 Con Nginx (reverse proxy)
+### 10.4 Reverse proxy / HTTPS con Nginx (requiere sudo — no disponible en esta máquina)
+
+> Configurar Nginx como reverse proxy en el puerto 80/443 y generar certificados con
+> certbot requiere `sudo` (escritura en `/etc/nginx`, `/etc/letsencrypt`, bind a puertos
+> privilegiados). **Sin sudo**, la API queda expuesta directamente en el puerto 8000; para
+> acceder con HTTPS/dominio público hay dos caminos:
+>
+> 1. Pedirle a quien administra la máquina que configure el reverse proxy (bloque de
+>    ejemplo abajo) apuntando a `localhost:8000`.
+> 2. Acceder vía túnel SSH mientras tanto: `ssh -L 8000:localhost:8000 usuario@maquina` y
+>    usar `http://localhost:8000` desde tu propia máquina.
+
 ```nginx
 upstream analytics_api {
     server localhost:8000;
@@ -557,20 +678,21 @@ server {
 
 ## 11. Checklist Previo a Producción
 
-- [ ] Python 3.11+ instalado
-- [ ] Docker y Docker Compose instalados
+- [ ] Python 3.11+ disponible (`python3 --version`)
+- [ ] PostgreSQL y Redis nativos corriendo (Miniforge) o Docker si está disponible
 - [ ] `.env` configurado con credenciales reales
 - [ ] `firebase-service-account.json` descargado y en lugar correcto
-- [ ] `docker-compose up -d` ejecutado exitosamente
 - [ ] Conexión a PostgreSQL verificada
 - [ ] Conexión a Redis verificada
 - [ ] `pytest` pasados todos
 - [ ] ETL ejecutado manualmente exitosamente
 - [ ] API responde en `/health`
 - [ ] Endpoints de analytics responden correctamente
+- [ ] Unidad `systemd --user` creada y habilitada (`systemctl --user status analytics-api`)
+- [ ] `loginctl enable-linger "$USER"` ejecutado para que sobreviva al cierre de sesión
 - [ ] Logs revisados sin errores
-- [ ] Cron programado para ETL cada 12 horas (opcional)
-- [ ] Reverse proxy (Nginx) configurado (opcional)
+- [ ] ETL programado cada 12 horas (cron de usuario o `systemd --user` timer)
+- [ ] Reverse proxy (Nginx) coordinado con el administrador, si se necesita HTTPS/dominio
 
 ---
 

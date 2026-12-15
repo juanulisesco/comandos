@@ -1,5 +1,10 @@
 # Guía de Deployment - Firebase Rules (Firestore)
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** instalar Node/npm con **nvm** (ver
+> [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md), sección 3) antes de los pasos de
+> abajo. Con `nvm`, `npm install -g firebase-tools` funciona sin sudo porque el prefix
+> global de npm queda dentro de `~/.nvm`, no en `/usr`.
+
 ## ¿Qué son estas reglas?
 
 Estas reglas de Firestore protegen tu base de datos en el **plan Spark** (gratuito). Sin ellas:
@@ -24,14 +29,19 @@ Estas reglas de Firestore protegen tu base de datos en el **plan Spark** (gratui
 
 ## 1. Instalar Firebase CLI
 
-### Windows
+### Windows / macOS (con privilegios normales)
 ```bash
 npm install -g firebase-tools
 ```
 
-### macOS / Linux
+### Linux SIN sudo (esta máquina de deployment)
 ```bash
-npm install -g firebase-tools
+# Requiere Node instalado vía nvm (ver UBUNTU_SIN_SUDO_SETUP.md)
+source "$HOME/.nvm/nvm.sh"
+npm install -g firebase-tools   # sin sudo: el prefix global apunta a ~/.nvm
+
+# Alternativa sin instalar nada:
+npx firebase-tools --version
 ```
 
 ### Verificar instalación

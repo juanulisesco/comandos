@@ -1,5 +1,11 @@
 # Guía de Deployment - Launcher Android
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** seguir primero
+> [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md) para tener JDK 21, Node/npm y el
+> Android SDK instalados en `$HOME` sin privilegios de administrador. Las secciones de
+> este documento que mencionan `sudo` o Android Studio solo aplican a Windows/macOS o a una
+> máquina donde sí tengas privilegios.
+
 ## Requisitos Previos
 
 - **JDK 21** (requerido para Gradle lint)
@@ -36,13 +42,24 @@ brew link openjdk@21
 java -version
 ```
 
-### Linux
+### Linux (con sudo disponible)
 ```bash
 # Ubuntu/Debian
 sudo apt install openjdk-21-jdk
 
 # Verificar instalación
 java -version
+```
+
+### Linux SIN sudo (esta máquina de deployment)
+```bash
+# Ver UBUNTU_SIN_SUDO_SETUP.md, sección 2 (SDKMAN)
+curl -s "https://get.sdkman.io" | bash
+source "$HOME/.sdkman/bin/sdkman-init.sh"
+sdk install java 21.0.5-tem
+sdk use java 21.0.5-tem
+
+java -version   # debe mostrar 21.x
 ```
 
 ---
@@ -175,6 +192,11 @@ Mejor opción con Gradle:
 ---
 
 ## Configuración de Emulador Android
+
+> En la máquina Ubuntu sin sudo, el emulador requiere aceleración KVM
+> (`/dev/kvm`, grupo `kvm`), que normalmente solo puede habilitar un administrador. Si no
+> es posible, saltar esta sección y probar directamente en un **dispositivo físico** con
+> `adb install` (ver "Instalación en Dispositivo/Emulador" más abajo).
 
 ### 1. Crear emulador (desde Android Studio)
 - **Tools → Device Manager → Create Virtual Device**

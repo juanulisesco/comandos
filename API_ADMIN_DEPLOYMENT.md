@@ -1,5 +1,12 @@
 # Guía de Deployment - APIAdmin (Panel de Administración)
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** este documento prioriza **PostgreSQL y Redis
+> nativos** instalados con Miniforge (conda-forge) — la misma instancia que usa
+> `ETL_Admin`, ya que ambos comparten la base de datos. Seguir primero
+> [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md). Las secciones de Docker Compose,
+> Systemd de sistema, Nginx y certbot quedan marcadas como alternativa solo si ya están
+> disponibles.
+
 ## ¿Qué es APIAdmin?
 
 Es la **API REST (FastAPI)** del panel de administración que proporciona:
@@ -27,10 +34,9 @@ Es la **API REST (FastAPI)** del panel de administración que proporciona:
 
 ## Requisitos Previos
 
-- **Python 3.11+** (con pip)
-- **PostgreSQL 16+** (o Docker - compartida con ETL_Admin)
-- **Redis 7+** (o Docker - compartida con ETL_Admin)
-- **Docker y Docker Compose** (recomendado)
+- **Python 3.11+** (con pip) — normalmente ya viene instalado en Ubuntu, sin sudo
+- **PostgreSQL 16+** — nativo vía **Miniforge/conda-forge** (sin sudo, compartida con ETL_Admin) o Docker si ya está disponible
+- **Redis 7+** — nativo vía **Miniforge/conda-forge** (sin sudo, compartida con ETL_Admin) o Docker si ya está disponible
 - Acceso a BD cargada por ETL_Admin
 
 ---
@@ -74,6 +80,17 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+### 1.1b PostgreSQL y Redis sin sudo (si todavía no los iniciaste para ETL_Admin)
+```bash
+conda activate infra   # entorno creado en UBUNTU_SIN_SUDO_SETUP.md
+
+pg_ctl -D ~/data/pgdata status || \
+  pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5432" start
+
+redis-cli -p 6379 ping || \
+  redis-server --port 6379 --dir ~/data/redis --daemonize yes --pidfile ~/data/redis/redis.pid
+```
+
 ### 1.2 Configurar variables de entorno
 ```bash
 cp .env.example .env
@@ -112,7 +129,11 @@ uvicorn app.main:app --reload --port 8000
 
 ---
 
-## 2. Instalación con Docker Compose (Recomendado)
+## 2. Instalación con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
+
+> Si no tenés Docker disponible sin sudo, usá la sección **1. Instalación Local (Sin
+> Docker)** de arriba junto con `UBUNTU_SIN_SUDO_SETUP.md` — PostgreSQL y Redis nativos vía
+> Miniforge cumplen la misma función.
 
 ### 2.1 Iniciar servicios (PostgreSQL + Redis)
 ```bash
@@ -134,17 +155,24 @@ Debe mostrar:
 
 ### 2.2 Crear esquema de BD
 ```bash
-# Si no está creado automáticamente:
+# Nativo (sin sudo, vía Miniforge):
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion < postgre.sql
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion < indexes.sql
+
+# Con Docker (alternativa, si no está creado automáticamente):
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   < postgre.sql
-
-# Crear índices
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   < indexes.sql
 ```
 
 ### 2.3 Cargar datos de prueba (opcional)
 ```bash
+# Nativo (sin sudo)
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion \
+  -c "INSERT INTO admin_users (username, password_hash, role) VALUES ('admin', '\$2b\$12\$...', 'SUPERADMIN')"
+
+# Con Docker (alternativa)
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   -c "INSERT INTO admin_users (username, password_hash, role) VALUES ('admin', '\$2b\$12\$...', 'SUPERADMIN')"
 ```
@@ -416,13 +444,13 @@ pytest tests/integration/ -v
 
 ### 1. Error: "Connection refused" a PostgreSQL
 ```bash
-# Verificar que Docker esté corriendo
+# Nativo (sin sudo)
+pg_ctl -D ~/data/pgdata status
+pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5432" start
+
+# Con Docker (alternativa, si está disponible)
 docker-compose ps
-
-# Si no está, iniciar
 docker-compose up -d
-
-# Verificar logs
 docker-compose logs postgres
 ```
 
@@ -469,21 +497,28 @@ curl -X POST http://localhost:8000/api/admin/auth/login \
 
 ### 5. Puerto 5432 / 6379 ya en uso
 ```bash
-# Cambiar puertos en .env
+# Nativo: arrancar en otro puerto
+pg_ctl -D ~/data/pgdata -l ~/data/pgdata/server.log -o "-p 5433" start
+redis-server --port 6380 --dir ~/data/redis --daemonize yes
+
+# Actualizar .env
 POSTGRES_PORT=5433
 REDIS_PORT=6380
 
-# Reiniciar
+# Con Docker (alternativa)
 docker-compose down
 docker-compose up -d
 ```
 
 ### 6. BD vacía después de iniciar
 ```bash
-# Cargar esquema manualmente
+# Nativo (sin sudo): cargar esquema manualmente
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion < postgre.sql
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion < indexes.sql
+
+# Con Docker (alternativa)
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   < postgre.sql
-
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
   < indexes.sql
 ```
@@ -499,12 +534,15 @@ docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacio
 
 ### 8. API responde 500
 ```bash
-# Ver logs en terminal donde ejecutas uvicorn
-# O revisar Docker logs:
+# Ver logs en terminal donde ejecutas uvicorn (nativo),
+# o del servicio systemd --user:
+journalctl --user -u apiadmin -f
+
+# O revisar Docker logs (alternativa):
 docker-compose logs -f
 
 # Verificar BD está disponible:
-docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion \
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion \
   -c "SELECT COUNT(*) FROM admin_users;"
 ```
 
@@ -512,7 +550,35 @@ docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacio
 
 ## 9. Deployment en Producción
 
-### 9.1 Con Docker Compose
+### 9.1 Sin sudo (Ubuntu, systemd de usuario — ruta recomendada en esta máquina)
+```bash
+mkdir -p ~/.config/systemd/user
+
+cat > ~/.config/systemd/user/apiadmin.service << EOF
+[Unit]
+Description=API Admin Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/APIAdmin/FastApi/service
+Environment="PATH=%h/APIAdmin/FastApi/service/.venv/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=%h/APIAdmin/FastApi/service/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now apiadmin
+systemctl --user status apiadmin
+loginctl enable-linger "$USER"   # para que siga corriendo tras cerrar sesión
+```
+
+### 9.2 Con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
 ```bash
 # Configurar variables de producción
 cp .env.example .env
@@ -530,9 +596,8 @@ docker-compose -f docker-compose.yml up -d
 docker-compose logs -f
 ```
 
-### 9.2 Con Systemd (Linux)
+### 9.3 Con Systemd de sistema (requiere sudo — solo si lo tenés disponible)
 ```bash
-# Crear servicio
 sudo tee /etc/systemd/system/apiadmin.service > /dev/null << EOF
 [Unit]
 Description=API Admin Service
@@ -552,14 +617,25 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 
-# Habilitar
 sudo systemctl daemon-reload
 sudo systemctl enable apiadmin
 sudo systemctl start apiadmin
 sudo systemctl status apiadmin
 ```
 
-### 9.3 Con Nginx (reverse proxy)
+### 9.4 Reverse proxy / HTTPS con Nginx y certbot (requiere sudo — no disponible en esta máquina)
+
+> Configurar Nginx como reverse proxy en el puerto 80/443 y generar certificados con
+> certbot requiere `sudo` (escritura en `/etc/nginx`, `/etc/letsencrypt`, bind a puertos
+> privilegiados). **Sin sudo**, la API queda expuesta directamente en el puerto 8000; para
+> acceder con HTTPS/dominio público hay dos caminos:
+>
+> 1. Pedirle a quien administra la máquina que configure el reverse proxy (bloque de
+>    ejemplo abajo) apuntando a `localhost:8000`.
+> 2. Acceder vía túnel SSH mientras tanto: `ssh -L 8000:localhost:8000 usuario@maquina` y
+>    usar `http://localhost:8000` desde tu propia máquina, o desde el frontend configurando
+>    `API_BASE_URL=http://localhost:8000` sobre el túnel.
+
 ```nginx
 upstream apiadmin {
     server localhost:8000;
@@ -587,15 +663,10 @@ server {
 }
 ```
 
-### 9.4 Con HTTPS (Let's Encrypt + Nginx)
+HTTPS (Let's Encrypt), también requiere sudo:
 ```bash
-# Instalar certbot
 sudo apt install certbot python3-certbot-nginx
-
-# Generar certificado
 sudo certbot certonly --standalone -d api-admin.midominio.com
-
-# Actualizar Nginx (agregar bloques SSL)
 sudo certbot --nginx -d api-admin.midominio.com
 ```
 
@@ -619,7 +690,10 @@ print(hash)
 
 ### 10.2 Cambiar contraseña desde CLI
 ```bash
-# Dentro de la BD (psql):
+# Nativo (sin sudo):
+psql -h localhost -p 5432 -U analytics_user -d anti_procrastinacion
+
+# Con Docker (alternativa):
 docker exec -it analytics_postgres psql -U analytics_user -d anti_procrastinacion
 
 # Actualizar hash:
@@ -634,19 +708,19 @@ WHERE username = 'admin';
 
 ## 11. Checklist Previo a Producción
 
-- [ ] Python 3.11+ instalado
-- [ ] Docker y Docker Compose instalados
+- [ ] Python 3.11+ disponible (`python3 --version`)
+- [ ] PostgreSQL y Redis nativos corriendo (Miniforge) o Docker si está disponible
 - [ ] `.env` configurado con credenciales reales
-- [ ] PostgreSQL y Redis corriendo
 - [ ] `pytest` pasados todos
 - [ ] API responde en `/health`
 - [ ] Login funciona con token válido
 - [ ] Endpoints de analíticas responden correctamente
 - [ ] Permisos de SUPERADMIN vs Admin validados
 - [ ] CORS configurado para frontend
+- [ ] Unidad `systemd --user` creada y habilitada (`systemctl --user status apiadmin`)
+- [ ] `loginctl enable-linger "$USER"` ejecutado para que sobreviva al cierre de sesión
 - [ ] Logs revisados sin errores
-- [ ] Reverse proxy (Nginx) configurado
-- [ ] HTTPS habilitado
+- [ ] Reverse proxy (Nginx) y HTTPS coordinados con el administrador si se necesita dominio público
 - [ ] Backups de BD programados
 
 ---
@@ -731,7 +805,7 @@ ETL_CACHE_INVALIDATION_SECRET=tu-secret-muy-seguro
 
 ## 16. Próximos Pasos
 
-1. ✅ Desplegar servicios: `docker-compose up -d`
+1. ✅ Desplegar PostgreSQL/Redis nativos (Miniforge) o `docker-compose up -d` si hay Docker
 2. ✅ Configurar `.env`
 3. ✅ Instalar dependencias: `pip install -r requirements.txt`
 4. ✅ Iniciar API: `uvicorn app.main:app --reload`

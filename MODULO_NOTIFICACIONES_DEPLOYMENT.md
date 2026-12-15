@@ -1,13 +1,19 @@
 # Guía de Deployment - Módulo de Notificaciones
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** este documento prioriza la **instalación nativa**
+> (JAR + RabbitMQ vía Miniforge), que no requiere privilegios de administrador. Seguir
+> primero [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md). Las secciones de Docker y
+> Kubernetes quedan como alternativa **solo si ya existen en la máquina** (Docker
+> ya instalado y tu usuario en el grupo `docker`, o un clúster Kubernetes externo).
+
 ## Requisitos Previos
 
-- Java Development Kit (JDK) 17 o superior
-- Maven 3.9 o superior
-- RabbitMQ instalado y ejecutándose
+- Java Development Kit (JDK) 17 — instalar con **SDKMAN** si no hay sudo (`sdk install java 17.0.13-tem`)
+- Maven 3.9 o superior — `sdk install maven`
+- RabbitMQ instalado y ejecutándose — vía **Miniforge/conda-forge** si no hay sudo (ver guía de entorno)
 - Cuenta de Firebase configurada
 - Archivo de credenciales de Firebase (service account JSON)
-- Docker (opcional, pero recomendado para contenedor)
+- Docker (opcional, **solo si ya está disponible sin sudo** en esta máquina)
 
 ---
 
@@ -67,6 +73,20 @@ mvn package
 
 ---
 
+## RabbitMQ sin sudo (requisito antes de ejecutar la app)
+
+```bash
+conda activate infra   # entorno creado en UBUNTU_SIN_SUDO_SETUP.md
+export RABBITMQ_MNESIA_BASE=~/data/rabbitmq/mnesia
+export RABBITMQ_LOG_BASE=~/data/rabbitmq/log
+mkdir -p "$RABBITMQ_MNESIA_BASE" "$RABBITMQ_LOG_BASE"
+
+rabbitmq-server -detached
+rabbitmqctl status
+```
+
+---
+
 ## Ejecución Local
 
 ### 1. Iniciar aplicación (Desarrollo)
@@ -85,6 +105,32 @@ java -jar target/notificaciones-0.0.1-SNAPSHOT.jar \
   --FIREBASE_PROJECT_ID=mi-proyecto \
   --RABBITMQ_HOST=localhost \
   --RABBITMQ_PORT=5672
+```
+
+### 4. Mantenerlo corriendo sin sudo (systemd de usuario)
+```bash
+mkdir -p ~/.config/systemd/user
+
+cat > ~/.config/systemd/user/modulo-notificaciones.service << EOF
+[Unit]
+Description=Modulo de Notificaciones
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Modulo-notificaciones
+EnvironmentFile=%h/Modulo-notificaciones/.env
+ExecStart=%h/.sdkman/candidates/java/17.0.13-tem/bin/java -jar target/notificaciones-0.0.1-SNAPSHOT.jar
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now modulo-notificaciones
+loginctl enable-linger "$USER"   # para que siga corriendo tras cerrar sesión
 ```
 
 ---
@@ -108,7 +154,12 @@ mvn test -Dtest=NombreDelTestClass
 
 ---
 
-## Deployment con Docker
+## Deployment con Docker (alternativa — solo si Docker ya está disponible sin sudo)
+
+> Esta sección requiere que Docker ya esté instalado en la máquina y que tu usuario
+> pertenezca al grupo `docker` (o que exista Docker rootless configurado por un
+> administrador). Si no es el caso, usar la sección **"Ejecución Local"** de arriba, que no
+> necesita privilegios.
 
 ### 1. Compilar imagen Docker
 ```bash
@@ -146,7 +197,7 @@ docker rm notificaciones
 
 ---
 
-## Deployment con Docker Compose (Recomendado)
+## Deployment con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
 
 ### 1. Crear `docker-compose.yml`
 ```yaml
@@ -202,7 +253,7 @@ docker-compose down
 
 ---
 
-## Deployment en Kubernetes (Opcional)
+## Deployment en Kubernetes (Opcional — clúster externo, no requiere sudo en esta máquina)
 
 ### 1. Crear imagen y subirla a registry
 ```bash
@@ -259,10 +310,17 @@ mvn clean package -X
 
 ### 1. Error de conexión a RabbitMQ
 ```bash
-# Verificar que RabbitMQ esté ejecutándose
-docker ps | grep rabbitmq
+# Sin sudo (RabbitMQ nativo vía Miniforge)
+conda activate infra
+rabbitmqctl status
 
-# O iniciar RabbitMQ localmente
+# Si no está corriendo, iniciarlo
+export RABBITMQ_MNESIA_BASE=~/data/rabbitmq/mnesia
+export RABBITMQ_LOG_BASE=~/data/rabbitmq/log
+rabbitmq-server -detached
+
+# Si usás Docker (alternativa, solo si ya está disponible)
+docker ps | grep rabbitmq
 docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3.13-management
 ```
 
@@ -296,6 +354,8 @@ mvn clean test surefire-report:report
 ```bash
 mvn clean
 rm -rf target/
+
+# Si usaste Docker (opcional)
 docker rmi modulo-notificaciones:latest
 ```
 
@@ -306,10 +366,10 @@ docker rmi modulo-notificaciones:latest
 - [ ] `mvn clean test` ejecutado exitosamente
 - [ ] Variables de entorno correctamente configuradas
 - [ ] Firebase service account JSON válido y codificado en Base64
-- [ ] RabbitMQ accesible y ejecutándose
+- [ ] RabbitMQ (nativo vía Miniforge, o Docker si está disponible) accesible y ejecutándose
 - [ ] JAR generado: `mvn package`
-- [ ] Dockerfile construido exitosamente
-- [ ] Docker Compose o Kubernetes manifest configurado
+- [ ] Unidad `systemd --user` creada y habilitada (`systemctl --user status modulo-notificaciones`)
+- [ ] `loginctl enable-linger "$USER"` ejecutado para que sobreviva al cierre de sesión
 - [ ] Logs revisados y sin errores
 - [ ] Puerto 8080 accesible desde cliente
 - [ ] Prueba de envío de notificaciones completada
@@ -355,5 +415,5 @@ mvn versions:commit
 - Funciona como **consumer de RabbitMQ**
 - Envía notificaciones via **Firebase Cloud Messaging (FCM)**
 - Se conecta a **Firestore** para leer datos
-- Usar **Docker Compose recomendado** para desarrollo
-- Usar **Kubernetes recomendado** para producción
+- En esta máquina (Ubuntu sin sudo): ejecutar **nativo** (JAR + RabbitMQ vía Miniforge +
+  `systemd --user`); Docker Compose/Kubernetes son solo alternativas si ya están disponibles

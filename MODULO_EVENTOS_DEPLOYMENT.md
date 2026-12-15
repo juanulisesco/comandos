@@ -1,13 +1,19 @@
 # Guía de Deployment - Módulo de Eventos
 
+> ⚠️ **Deployment en Ubuntu sin sudo:** este documento prioriza la **instalación nativa**
+> (JAR + RabbitMQ vía Miniforge), que no requiere privilegios de administrador. Seguir
+> primero [UBUNTU_SIN_SUDO_SETUP.md](./UBUNTU_SIN_SUDO_SETUP.md). Las secciones de Docker
+> quedan como alternativa **solo si ya están disponibles en la máquina** (Docker ya
+> instalado y tu usuario en el grupo `docker`).
+
 ## Requisitos Previos
 
-- Java Development Kit (JDK) 21 o superior
-- Maven 3.9 o superior
-- RabbitMQ instalado y ejecutándose
+- Java Development Kit (JDK) 21 — instalar con **SDKMAN** si no hay sudo (`sdk install java 21.0.5-tem`)
+- Maven 3.9 o superior — `sdk install maven`
+- RabbitMQ instalado y ejecutándose — vía **Miniforge/conda-forge** si no hay sudo (ver guía de entorno)
 - Cuenta de Firebase configurada con Firestore habilitado
 - Archivo de credenciales de Firebase (service account JSON)
-- Docker (opcional, pero recomendado)
+- Docker (opcional, **solo si ya está disponible sin sudo** en esta máquina)
 
 ---
 
@@ -83,6 +89,20 @@ mvn package
 
 ---
 
+## RabbitMQ sin sudo (requisito antes de ejecutar la app)
+
+```bash
+conda activate infra   # entorno creado en UBUNTU_SIN_SUDO_SETUP.md
+export RABBITMQ_MNESIA_BASE=~/data/rabbitmq/mnesia
+export RABBITMQ_LOG_BASE=~/data/rabbitmq/log
+mkdir -p "$RABBITMQ_MNESIA_BASE" "$RABBITMQ_LOG_BASE"
+
+rabbitmq-server -detached
+rabbitmqctl status
+```
+
+---
+
 ## Ejecución Local (Sin Docker)
 
 ### 1. Cargar variables de entorno
@@ -119,6 +139,32 @@ mvn spring-boot:run
 java -jar target/mtn-eventos-0.0.1-SNAPSHOT.jar
 ```
 
+### 4. Mantenerlo corriendo sin sudo (systemd de usuario)
+```bash
+mkdir -p ~/.config/systemd/user
+
+cat > ~/.config/systemd/user/modulo-eventos.service << EOF
+[Unit]
+Description=Modulo de Eventos
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Modulo-eventos
+EnvironmentFile=%h/Modulo-eventos/.env
+ExecStart=%h/.sdkman/candidates/java/21.0.5-tem/bin/java -jar target/mtn-eventos-0.0.1-SNAPSHOT.jar
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now modulo-eventos
+loginctl enable-linger "$USER"   # para que siga corriendo tras cerrar sesión
+```
+
 ---
 
 ## Testing
@@ -140,7 +186,7 @@ mvn test -o
 
 ---
 
-## Deployment con Docker
+## Deployment con Docker (alternativa — solo si Docker ya está disponible sin sudo)
 
 ### 1. Compilar imagen Docker
 ```bash
@@ -187,7 +233,7 @@ docker rm eventos
 
 ---
 
-## Deployment con Docker Compose
+## Deployment con Docker Compose (alternativa — solo si Docker ya está disponible sin sudo)
 
 ### 1. Crear `docker-compose.yml`
 ```yaml
@@ -258,7 +304,7 @@ docker-compose down -v
 
 ---
 
-## Deployment Integrado (Eventos + Notificaciones)
+## Deployment Integrado (Eventos + Notificaciones) — alternativa Docker, solo si está disponible sin sudo
 
 ### 1. Crear `docker-compose-full.yml`
 ```yaml
@@ -369,10 +415,17 @@ set -a; source .env; set +a
 
 ### 2. Error de conexión a RabbitMQ
 ```bash
-# Verificar que RabbitMQ esté ejecutándose
-docker ps | grep rabbitmq
+# Sin sudo (RabbitMQ nativo vía Miniforge)
+conda activate infra
+rabbitmqctl status
 
-# Iniciar RabbitMQ si no está corriendo
+# Si no está corriendo, iniciarlo
+export RABBITMQ_MNESIA_BASE=~/data/rabbitmq/mnesia
+export RABBITMQ_LOG_BASE=~/data/rabbitmq/log
+rabbitmq-server -detached
+
+# Si usás Docker (alternativa, solo si ya está disponible)
+docker ps | grep rabbitmq
 docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3.13-management
 
 # Verificar conexión
@@ -392,9 +445,10 @@ echo $FIREBASE_SERVICE_ACCOUNT_JSON | base64 -d | jq .
 ```bash
 # Esto es NORMAL - el servicio no expone puertos HTTP
 # Para verificar que está corriendo, revisar logs:
-docker logs eventos
+journalctl --user -u modulo-eventos -f      # si corre como systemd --user
+docker logs eventos                          # si corre en Docker
 
-# O si ejecutas localmente:
+# O si ejecutas localmente en primer plano:
 # Verás mensajes sobre Firestore listeners y RabbitMQ
 ```
 
@@ -420,6 +474,8 @@ mvn clean test surefire-report:report
 ```bash
 mvn clean
 rm -rf target/
+
+# Si usaste Docker (opcional)
 docker rmi mtn-eventos:latest
 docker system prune -a
 ```
@@ -431,10 +487,10 @@ docker system prune -a
 - [ ] `mvn clean test` ejecutado exitosamente
 - [ ] Todas las variables de entorno obligatorias configuradas
 - [ ] Firebase service account JSON válido (descargado recientemente)
-- [ ] RabbitMQ accesible y ejecutándose
+- [ ] RabbitMQ (nativo vía Miniforge, o Docker si está disponible) accesible y ejecutándose
 - [ ] JAR generado: `mvn clean package`
-- [ ] Docker image compilada exitosamente
-- [ ] Docker Compose configurado y probado
+- [ ] Unidad `systemd --user` creada y habilitada (`systemctl --user status modulo-eventos`)
+- [ ] `loginctl enable-linger "$USER"` ejecutado para que sobreviva al cierre de sesión
 - [ ] Logs revisados sin errores
 - [ ] Listeners de Firestore activados correctamente
 - [ ] Eventos publicándose en RabbitMQ exitosamente
@@ -495,9 +551,9 @@ mvn versions:commit
 ✅ Publica eventos en **RabbitMQ**
 ✅ **Sin Actuator** (no hay health checks HTTP)
 ✅ Falla rápido con mensaje claro si falta configuración
-✅ **Multi-stage Docker** (elimina herramientas de build)
 ✅ Basado en **Java 21** (último LTS)
-✅ Alpine Linux (imagen pequeña y segura)
+✅ En esta máquina (Ubuntu sin sudo): ejecutar **nativo** (JAR + RabbitMQ vía Miniforge +
+  `systemd --user`); Docker/Alpine multi-stage son solo alternativas si ya están disponibles
 
 ---
 
